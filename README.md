@@ -8,10 +8,10 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/Home%20Assistant-App-41BDF5?logo=home-assistant&logoColor=white" alt="HA App"/>
-  <img src="https://img.shields.io/badge/Version-1.5.4-blue" alt="Version"/>
+  <img src="https://img.shields.io/badge/Version-1.5.5-blue" alt="Version"/>
   <img src="https://img.shields.io/badge/Architektur-amd64%20%7C%20aarch64%20%7C%20armv7-green" alt="Arch"/>
   <img src="https://img.shields.io/badge/Lizenz-MIT-lightgrey" alt="Lizenz"/>  
-  <img src="https://img.shields.io/badge/Downloads-47.9K-blue" alt="Downloads"/> 
+  <img src="https://img.shields.io/badge/Downloads-55.0K-blue" alt="Downloads"/> 
   <a href="README_eng.md"><img src="https://img.shields.io/badge/README-Eng-lightblue" alt="English"/></a>
 </p>
 <p align="center">
@@ -83,12 +83,14 @@ Wenn euch die App gefällt, würde ich mich über eine Sternebewertung ⭐ freue
 | `fritzbox_host` | Hostname oder IP der Fritz!Box | `fritz.box` |
 | `fritzbox_user` | Fritz!Box-Benutzername | – |
 | `fritzbox_password` | Fritz!Box-Passwort | – |
-| `ha_sensors` | REST-API Fallback aktivieren (nur ohne MQTT-Broker nötig) | `false` |
+| `ha_push` | Daten an Home Assistant senden: Sensoren, Schalter und Events. **Aus = keinerlei Übertragung an HA, auch nicht per MQTT**, und keine Hintergrundabfragen der FRITZ!Box dafür – für alle, die nur das Panel nutzen (ab v1.5.5) | `true` |
+| `ha_sensors` | REST-API Fallback aktivieren (nur ohne MQTT-Broker nötig). Betrifft nur diesen Übertragungsweg – die Übertragung per MQTT schaltet `ha_push` ab | `false` |
 | `ha_sensors_interval` | Intervall Systemsensoren (Sek.) | `60` |
 | `ha_sensors_traffic_interval` | Intervall Traffic-Sensoren (Sek.) | `300` |
-| `ha_phone_sensors` | Telefonie-Sensoren aktivieren: letzter Anruf sowie letzter eingehender, verpasster und ausgehender Anruf (mit Nummer & Name, je auch als eigene Name-/Nummer-/Zeit-Sensoren) als HA-Sensoren – nur sinnvoll, wenn Telefonie über die FRITZ!Box läuft | `false` |
+| `ha_phone_sensors` | Telefonie-Sensoren aktivieren: letzter Anruf sowie letzter eingehender, verpasster, ausgehender und abgewiesener Anruf (mit Nummer & Name, je auch als eigene Name-/Nummer-/Zeit-Sensoren) als HA-Sensoren – nur sinnvoll, wenn Telefonie über die FRITZ!Box läuft | `false` |
 | `keep_session_alive` | FRITZ!Box-Session permanent offen halten – nötig für kontinuierliche HA-Sensor-Updates auch wenn das Portal nicht aktiv geöffnet ist. **Erhöht die FRITZ!Box-Last und kann mit der HA-eigenen Fritz!SmartHome-Integration konkurrieren** – nur einschalten wenn die Sensoren wirklich rund um die Uhr aktualisiert werden müssen. **Auch Voraussetzung, um WLAN aus HA zu schalten, wenn das Portal nicht geöffnet ist.** | `false` |
 | `traffic_history_server` | Den Download-/Upload-Verlauf (letzte 30 min) serverseitig durchgehend sammeln, damit das Dashboard-Chart beim Zurückkehren sofort lückenlos gefüllt ist – unabhängig davon ob das Portal offen war. Kostet etwas mehr FRITZ!Box-Last. Ohne diese Option wird der Verlauf nur im Browser (localStorage) gespeichert. | `false` |
+| `static_ip_scan` | Tempo, mit dem im Hintergrund je Gerät geprüft wird, ob die IPv4 fest zugewiesen ist: `fast` (in wenigen Minuten vollständig, kurz hohe Last), `gentle` (wenige Geräte alle 5 min, dauert bei vielen Geräten Stunden, kaum Last) oder `auto` (schnell, solange die Box zügig antwortet) – ab v1.5.5 | `auto` |
 | `debug_logging` | Alle API-Anfragen (TR-064, data.lua) im Protokoll ausgeben – hilfreich zur Fehlerdiagnose, ansonsten ausgeschaltet lassen | `false` |
 | `dashboard_card` | Dashboard-Card beim Start nach `/config/www/fritz-portal/` kopieren und als Lovelace-Ressource registrieren | `true` |
 
@@ -111,6 +113,8 @@ Wenn euch die App gefällt, würde ich mich über eine Sternebewertung ⭐ freue
 > **MQTT Discovery:** FRITZ!Portal sendet Sensordaten **immer automatisch via MQTT** an Home Assistant. Alle Sensoren werden dabei als ein gemeinsames **„FRITZ!Portal"**-Gerät in der HA-Geräteübersicht registriert und lassen sich dort individuell benennen, kategorisieren und auf Dashboards verwenden.
 >
 > **Kein MQTT-Broker vorhanden?** Den **REST-API Fallback** in der App-Konfiguration (`ha_sensors: true`) oder direkt in der FRITZ!Portal-GUI aktivieren. Die Sensoren erscheinen dann als einzelne Entitäten unter *Einstellungen → Entitäten*. Um doppelte Entitäten zu vermeiden, sollte immer nur eine Methode aktiv sein.
+>
+> **Deinstallieren:** Vorher im Panel unter **System → „Aus Home Assistant entfernen"** klicken (ab v1.5.5). Die MQTT-Einträge liegen als *retained* Nachrichten auf dem Broker – ohne diesen Schritt legt Home Assistant das Gerät „FRITZ!Portal" nach jedem Neustart wieder an. Der Knopf löscht alle Geräte, Sensoren und Schalter von FRITZ!Portal (MQTT und REST) und schaltet die Übertragung aus.
 >
 ---
 
@@ -395,8 +399,9 @@ FRITZ!Portal diese Sensoren an Home Assistant – via MQTT Discovery und/oder RE
 | `sensor.fritzportal_last_incoming_call` | Letzter angenommener eingehender Anruf |
 | `sensor.fritzportal_last_missed_call` | Letzter verpasster Anruf |
 | `sensor.fritzportal_last_outgoing_call` | Letzter ausgehender Anruf (ab v1.5.3) |
+| `sensor.fritzportal_last_rejected_call` | Letzter abgewiesener Anruf, z. B. durch Rufsperre (ab v1.5.5) |
 
-**Einzelwerte (ab v1.5.3):** Für eingehend, verpasst und ausgehend gibt es zusätzlich je drei eigene
+**Einzelwerte (ab v1.5.3):** Für eingehend, verpasst, ausgehend und abgewiesen gibt es zusätzlich je drei eigene
 Sensoren – praktisch z. B., um die Werte per MQTT an ein Display zu schicken oder direkt in Automationen
 zu nutzen, ohne Attribute auszulesen:
 
@@ -406,7 +411,7 @@ zu nutzen, ohne Attribute auszulesen:
 | `sensor.fritzportal_last_incoming_call_number` | Rufnummer (`Unbekannt` bei unterdrückter Nummer) |
 | `sensor.fritzportal_last_incoming_call_time` | Zeitpunkt als Zeitstempel (`device_class: timestamp`, Zeitzone aus HA) |
 
-Dasselbe mit `last_missed_call_…` und `last_outgoing_call_…`. Ohne passenden Anruf in der Liste steht
+Dasselbe mit `last_missed_call_…`, `last_outgoing_call_…` und `last_rejected_call_…` (ab v1.5.5). Ohne passenden Anruf in der Liste steht
 dort `-` bzw. bei der Zeit „unbekannt".
 
 Der **Sensor-Wert** ist der Name der Gegenstelle (aus dem FRITZ!Box-Telefonbuch, Fallback: Rufnummer).

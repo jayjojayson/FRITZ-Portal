@@ -1,10 +1,10 @@
 # Changelog
 
-## 1.5.4
+## 1.5.5
 
 Please, if you like FRITZ!Portal, I would appreciate a Star rating ⭐ from you.
 This helps the algorithm to boost the Add-on and motivates me. 
-Thank you and thanks for nearly 3000 users and over 40k Downloads. 
+Thank you and thanks for nearly 3000 users and over 55k Downloads. 
 You can also support me with a coffee via ko-fi or PayPal.
 
 ---
@@ -14,6 +14,22 @@ You can also support me with a coffee via ko-fi or PayPal.
 [![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/G2G01VCROJ) [![Support](https://img.shields.io/badge/%20-Support%20Me-steelblue?style=flat&logo=paypal&logoColor=white)](https://www.paypal.me/quadFlyerFW)
 
 ---
+
+- Fix (**FRITZ!Box web UI permanently overloaded in large networks**, [#44](https://github.com/jayjojayson/FRITZ-Portal/issues/44), reported by [@berwil84afk](https://github.com/berwil84afk)): On a 7590 AX with 109 devices and 4 repeaters, the box's web UI stopped responding while FRITZ!Portal was running. Three causes are fixed:
+  - The limit of 2 concurrent requests to the web UI had a gap – at start-up up to 7 ran in parallel. Now it really is at most 2.
+  - **New automatic gentle mode:** FRITZ!Portal measures the box's response time. If it takes longer than 4 s per request on average, only 1 request runs at a time, followed by a pause as long as the request itself – the box is at most half busy and stays usable. Once it responds quickly again, gentle mode ends. Both are logged.
+  - The box's large device list (`netDev`) is now fetched only once at a time, and all callers share the result. With a slow box it is refreshed less often (five times the last fetch duration, at most every 5 min).
+- New (**setting "Check fixed IP addresses"** under System, option `static_ip_scan`): Choose how fast FRITZ!Portal checks in the background whether each device's IPv4 is permanently assigned – **Fast** (complete within minutes), **Gentle** (3 devices every 5 min, several hours with many devices, hardly any load) or **Automatic** (default: fast as long as the box responds quickly, otherwise gentle).
+- New (**setting "Send data to Home Assistant"** under System, option `ha_push`): When off, FRITZ!Portal sends nothing at all to Home Assistant – no sensors via MQTT or REST, no switches, no events – and no longer polls the box in the background for it. For anyone who only uses the panel. This was not possible before: `ha_sensors` only switches the REST transport, sending via MQTT always ran. Panel and docs now make this clear.
+- New (**telephony sensors – rejected calls**, [#45](https://github.com/jayjojayson/FRITZ-Portal/issues/45), requested by [@hkbaldie](https://github.com/hkbaldie)): Besides incoming, missed and outgoing there is now `sensor.fritzportal_last_rejected_call` for the last call rejected by the FRITZ!Box (e.g. by call blocking), including separate sensors for name, number and time (`…_name`, `…_number`, `…_time`). Part of the "Telephony sensors" option.
+- New (**"Remove from Home Assistant"**, [#46](https://github.com/jayjojayson/FRITZ-Portal/issues/46), reported by [@vzlgdu](https://github.com/vzlgdu)): After uninstalling, the "FRITZ!Portal" device stayed under MQTT in Home Assistant because the discovery entries are stored as *retained* messages on the broker and HA reads them again on every start. Under **System** there is now a **"Remove from Home Assistant"** button: it switches sending off, reads all FRITZ!Portal entries actually present on the broker and deletes them – including individually exported devices and part entities – as well as the REST sensors. Entries of other integrations are left untouched. Click it once before uninstalling; switching sending back on recreates everything.
+
+## 1.5.4
+
+Please, if you like FRITZ!Portal, I would appreciate a Star rating ⭐ from you.
+This helps the algorithm to boost the Add-on and motivates me. 
+Thank you and thanks for nearly 3000 users and over 40k Downloads. 
+You can also support me with a coffee via ko-fi or PayPal.
 
 - New (**panel in Home Assistant style**): Like the dashboard card, the panel can now also be shown in Home Assistant's design – toggled with the new **"▣ PORTAL" / "⌂ HA"** button at the top right of the header (before light/dark). In HA style the panel takes over the fonts, colours and light/dark mode of the active HA theme (custom themes too); cards are rounded, headings and tiles use normal wording ("Live traffic", "Active devices" …). The light/dark button then shows "AUTO". The choice is remembered in the browser.
 - Improved (**mesh tree – devices directly on the FRITZ!Box can be collapsed too**): Previously only access points with more than 10 devices could be collapsed; with 10 or fewer devices on the box or a repeater there was no way to do so. Now every access point with 2 or more devices can be expanded and collapsed – up to 10 devices it starts expanded, above that collapsed. The toggle row ("▴ Collapse 10 devices") sits directly above the device list instead of below it, so it can be reached without scrolling. Applies to the panel (Network → Mesh topology, "Compact" view) and the dashboard card.
@@ -26,14 +42,6 @@ Please, if you like FRITZ!Portal, I would appreciate a Star rating ⭐ from you.
 This helps the algorithm to boost the Add-on and motivates me. 
 Thank you and thanks for nearly 3000 users and over 40k Downloads. 
 You can also support me with a coffee via ko-fi or PayPal.
-
----
-
-[![README English](https://img.shields.io/badge/README-English-orange)](https://github.com/jayjojayson/FRITZ-Portal/blob/main/README_eng.md) [![README Deutsch](https://img.shields.io/badge/README-Deutsch-orange)](https://github.com/jayjojayson/FRITZ-Portal) 
-
-[![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/G2G01VCROJ) [![Support](https://img.shields.io/badge/%20-Support%20Me-steelblue?style=flat&logo=paypal&logoColor=white)](https://www.paypal.me/quadFlyerFW)
-
----
 
 - New (**telephony sensors – name, number and time as separate entities**, [#43](https://github.com/jayjojayson/FRITZ-Portal/issues/43), requested by [@ms1958](https://github.com/ms1958)): For the last incoming, missed and outgoing call there are now three separate sensors each – `…_name`, `…_number` and `…_time` (e.g. `sensor.fritzportal_last_incoming_call_number`). The time is a real timestamp in Home Assistant's time zone and can be formatted freely in automations and on displays. Also new: `sensor.fritzportal_last_outgoing_call` (last outgoing call). The existing sensors additionally get a `timestamp` attribute. All part of the "Telephony sensors" option – disabling it removes the new entities as well.
 - Improved (**less write load on the HA database**): The device list in "Devices online" used to be re-sorted by activity on every push – so the attribute changed almost every minute and HA stored a new copy of the whole list each time. It is now re-sorted only every 15 minutes; in between the order stays stable (newly added devices go first).
@@ -48,14 +56,6 @@ You can also support me with a coffee via ko-fi or PayPal.
 Please, if you like FRITZ!Portal, I would appreciate a Star rating ⭐ from you.
 This helps the algorithm to boost the Add-on. Thank you.
 You can also support me with a coffee via ko-fi or PayPal.
-
----
-
-[![README English](https://img.shields.io/badge/README-English-orange)](https://github.com/jayjojayson/FRITZ-Portal/blob/main/README_eng.md) [![README Deutsch](https://img.shields.io/badge/README-Deutsch-orange)](https://github.com/jayjojayson/FRITZ-Portal) 
-
-[![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/G2G01VCROJ) [![Support](https://img.shields.io/badge/%20-Support%20Me-steelblue?style=flat&logo=paypal&logoColor=white)](https://www.paypal.me/quadFlyerFW)
-
----
 
 - **Security** (**important update**, [GHSA-h565-vx6r-3rhv](https://github.com/jayjojayson/FRITZ-Portal/security/advisories/GHSA-h565-vx6r-3rhv), reported by [**@Trizompa**](https://github.com/Trizompa) – thank you!): The add-on runs in the host network and was therefore reachable at `http://<HA-IP>:3003` from every device on the home network – bypassing Home Assistant's authentication. In addition, `/api/fritz/auto-session` handed out a fixed session id to any caller, which gave access to the full FRITZ!Box control (e.g. blocking devices, reading WLAN passwords, reboot). Fixed:
   - As an HA add-on, the server now only accepts requests via HA Ingress (Supervisor proxy) and from localhost; all other requests from the network are rejected with 403 and logged. Access is therefore only possible through the HA sidebar (requires an HA login as administrator).

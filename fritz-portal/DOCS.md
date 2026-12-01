@@ -36,12 +36,14 @@ Außerdem unter **Heimnetz → Netzwerk → Netzwerkeinstellungen** die Option *
 | `fritzbox_host` | Hostname oder IP der FRITZ!Box | `fritz.box` |
 | `fritzbox_user` | Benutzername des FRITZ!Box-Benutzers | – |
 | `fritzbox_password` | Passwort des FRITZ!Box-Benutzers | – |
-| `ha_sensors` | REST-API-Fallback für die Sensoren – nur ohne MQTT-Broker nötig. Nicht gleichzeitig mit MQTT nutzen, sonst gibt es doppelte Entitäten. | `false` |
+| `ha_push` | Daten an Home Assistant senden (Sensoren, Schalter, Events). **Aus = keinerlei Übertragung an HA, auch nicht per MQTT**, und keine Hintergrundabfragen der FRITZ!Box dafür. Für alle, die nur das Panel nutzen. | `true` |
+| `ha_sensors` | REST-API-Fallback für die Sensoren – nur ohne MQTT-Broker nötig. Betrifft nur diesen Weg; MQTT schaltet `ha_push` ab. Nicht gleichzeitig mit MQTT nutzen, sonst gibt es doppelte Entitäten. | `false` |
 | `ha_sensors_interval` | Intervall der Systemsensoren in Sekunden | `60` |
 | `ha_sensors_traffic_interval` | Intervall der Traffic-Sensoren in Sekunden | `300` |
-| `ha_phone_sensors` | Telefonie-Sensoren: letzter Anruf sowie letzter eingehender, verpasster und ausgehender Anruf, je auch mit Name, Nummer und Zeit als eigene Sensoren | `false` |
+| `ha_phone_sensors` | Telefonie-Sensoren: letzter Anruf sowie letzter eingehender, verpasster, ausgehender und abgewiesener Anruf, je auch mit Name, Nummer und Zeit als eigene Sensoren | `false` |
 | `keep_session_alive` | Sitzung zur FRITZ!Box dauerhaft offen halten. **Nötig, damit Sensoren und Schalter auch ohne geöffnetes Panel arbeiten.** Erzeugt etwas mehr Last auf der FRITZ!Box. | `false` |
 | `traffic_history_server` | Traffic-Verlauf der letzten 30 min im Add-on sammeln, damit das Diagramm beim Öffnen sofort lückenlos ist | `false` |
+| `static_ip_scan` | Tempo des Abgleichs „feste IP-Adresse ja/nein" je Gerät: `fast` (in Minuten fertig, kurz hohe Last), `gentle` (wenige Geräte alle 5 min, kaum Last) oder `auto` (schnell, solange die Box zügig antwortet) | `auto` |
 | `debug_logging` | Alle Anfragen an die FRITZ!Box ins Protokoll schreiben – nur zur Fehlersuche | `false` |
 | `dashboard_card` | Dashboard-Card beim Start installieren und als Lovelace-Ressource eintragen | `true` |
 
@@ -56,6 +58,8 @@ Die Anmeldung an der FRITZ!Box erfolgt beim Start automatisch mit diesen Daten. 
 - **Einzelne Geräte**: In den Gerätedetails „In Home Assistant bereitstellen" einschalten. Das Gerät erscheint dann als eigenes HA-Gerät mit Schalter **Internetzugang**, Button **Aufwecken (WoL)**, Online-Status, IP und Verbindung, z. B. um einem Tablet abends das Internet zu sperren. Ausschalten entfernt es wieder.
 
 **Events** für Automationen: `fritzportal_new_device` (neues Gerät im Heimnetz) und `fritzportal_external_ip_changed` (neue externe IP).
+
+**Deinstallieren:** Vorher im Panel unter **System → „Aus Home Assistant entfernen"** klicken. Das löscht alle Geräte, Sensoren und Schalter von FRITZ!Portal aus HA und schaltet die Übertragung aus. Ohne diesen Schritt bleiben die MQTT-Einträge auf dem Broker und HA legt das Gerät nach jedem Neustart wieder an.
 
 **Große Netze:** Home Assistant speichert Attribute nur bis 16 KB. Lange Listen (Geräte online, Topologie, Smart Home) verteilt FRITZ!Portal deshalb auf Teil-Entitäten (`…_2`, `_3` …). Die Dashboard-Card setzt sie automatisch zusammen; bitte nicht deaktivieren.
 
@@ -103,6 +107,8 @@ Ausführlich: [README – So holt FRITZ!Portal die Daten](https://github.com/jay
 | Schalter in HA springen sofort zurück | Im Protokoll nach `MQTT-Broker:` suchen. Steht dort `verbunden`, ist die Verbindung in Ordnung; sonst prüfen, ob das Mosquitto-Add-on läuft. Ohne geöffnetes Panel zusätzlich `keep_session_alive` einschalten. |
 | Sensoren aktualisieren sich nur, solange das Panel offen ist | `keep_session_alive` einschalten |
 | Doppelte Sensoren in HA | Entweder MQTT oder `ha_sensors` nutzen, nicht beides |
+| Gerät „FRITZ!Portal" bleibt nach dem Deinstallieren in HA | Add-on noch einmal installieren und unter **System → „Aus Home Assistant entfernen"** klicken. Alternativ das Gerät unter Einstellungen → Geräte & Dienste → MQTT löschen. |
+| Die Weboberfläche der FRITZ!Box reagiert träge, solange FRITZ!Portal läuft (große Netze) | Antwortet die Box langsam, schaltet FRITZ!Portal automatisch in einen Schonmodus (Hinweis im Protokoll). Zusätzlich `static_ip_scan` auf `gentle` stellen; wer nur das Panel nutzt, kann `ha_push` ausschalten. |
 | Etwas anderes stimmt nicht | `debug_logging` einschalten, Add-on neu starten und das Protokoll im [Issue](https://github.com/jayjojayson/FRITZ-Portal/issues) anhängen. Passwörter stehen nicht darin, Gerätenamen und IP-Adressen aber schon – bei Bedarf vorher unkenntlich machen. |
 
 ## Sicherheit

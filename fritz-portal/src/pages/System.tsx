@@ -13,6 +13,21 @@ const LOG_FILTERS: [LogFilter, string][] = [
 
 // Optionale Dashboard-Boxen ein-/ausblenden. Wird sofort gespeichert (serverseitig,
 // gilt also für alle Browser und übersteht Add-on-Updates).
+// Ein/Aus-Schalter im Stil der übrigen Einstellungen
+function SettingToggle({ on, onClick, title }: { on: boolean; onClick: () => void; title: string }) {
+  return (
+    <button onClick={onClick} title={title} style={{
+      width: 46, height: 26, borderRadius: 13, border: 'none', cursor: 'pointer',
+      background: on ? '#22c55e' : '#6b7280', position: 'relative', transition: 'background 0.2s', flexShrink: 0,
+    }}>
+      <span style={{
+        position: 'absolute', top: 3, left: on ? 23 : 3, width: 20, height: 20, borderRadius: '50%',
+        background: 'white', transition: 'left 0.2s', boxShadow: '0 1px 3px rgba(0,0,0,0.25)',
+      }} />
+    </button>
+  );
+}
+
 function DashboardSettings({ sid, initial }: { sid: string; initial: { calls: boolean; smarthome: boolean } }) {
   const t = useT();
   const [state, setState] = useState(initial);
@@ -191,11 +206,16 @@ export default function System({ sid }: SystemProps) {
     traffic_history_server: boolean;
     dashboard_calls?: boolean;
     dashboard_smarthome?: boolean;
+    ha_push?: boolean;
+    static_ip_scan?: 'auto' | 'fast' | 'gentle';
+    box_slow?: boolean;
   } | null>(null);
   const [firmware, setFirmware] = useState<{ updateAvailable: boolean; newVersion?: string; infoUrl?: string; unavailable?: boolean } | null>(null);
   const [haSaving, setHaSaving] = useState(false);
   const [haMessage, setHaMessage] = useState('');
   const [haMessageOk, setHaMessageOk] = useState(true);
+  const [haRemoving, setHaRemoving] = useState(false);
+  const [haRemoveMsg, setHaRemoveMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
   const headers = { 'X-Fritz-SID': sid };
 
@@ -225,6 +245,30 @@ export default function System({ sid }: SystemProps) {
     }
   };
 
+  // Alle FRITZ!Portal-Einträge aus Home Assistant löschen (MQTT-Discovery + REST) – z. B. vor
+  // dem Deinstallieren; schaltet zugleich „Daten an Home Assistant senden" aus
+  const handleHaRemove = async () => {
+    if (!window.confirm(t('Alle FRITZ!Portal-Geräte, -Sensoren und -Schalter aus Home Assistant entfernen? „Daten an Home Assistant senden" wird dabei ausgeschaltet. Automationen und Dashboards, die diese Entitäten nutzen, funktionieren danach nicht mehr.'))) return;
+    setHaRemoving(true);
+    setHaRemoveMsg(null);
+    try {
+      const res = await apiFetch('/api/fritz/ha-remove', { method: 'POST', headers });
+      const d = await res.json();
+      if (d.success && d.ok) {
+        setHaRemoveMsg({ ok: true, text: t('Entfernt: {n} Entitäten aus MQTT, {r} REST-Sensoren. Das Add-on kann jetzt deinstalliert werden.').replace('{n}', String(d.entities)).replace('{r}', String(d.rest)) });
+      } else if (d.success) {
+        setHaRemoveMsg({ ok: false, text: t('Übertragung ausgeschaltet, aber die MQTT-Einträge konnten nicht gelesen werden. Bitte das Gerät „FRITZ!Portal" in Home Assistant unter Einstellungen → Geräte & Dienste → MQTT löschen.') });
+      } else {
+        setHaRemoveMsg({ ok: false, text: t('Fehler beim Entfernen.') + (d.error ? ` (${d.error})` : '') });
+      }
+      setHaSettings(s => s ? { ...s, ha_push: false, mqtt_available: false } : s);
+    } catch {
+      setHaRemoveMsg({ ok: false, text: t('Fehler beim Entfernen.') });
+    } finally {
+      setHaRemoving(false);
+    }
+  };
+
   const handleHaSave = async () => {
     if (!haSettings) return;
     setHaSaving(true);
@@ -241,6 +285,8 @@ export default function System({ sid }: SystemProps) {
           debug_logging:               haSettings.debug_logging,
           keep_session_alive:          haSettings.keep_session_alive,
           traffic_history_server:      haSettings.traffic_history_server,
+          ha_push:                     haSettings.ha_push !== false,
+          static_ip_scan:              haSettings.static_ip_scan || 'auto',
         }),
       });
       const data = await res.json();
@@ -393,17 +439,30 @@ export default function System({ sid }: SystemProps) {
               {t('FRITZ!Portal sendet Gerätewerte automatisch via MQTT Discovery an Home Assistant. Die Entitäten erscheinen unter sensor.fritzportal_* und können direkt auf dem HA-Dashboard verwendet werden. Falls kein MQTT-Broker vorhanden ist, kann der REST-API Fallback aktiviert werden.')}
             </p>
 
+            {/* Hauptschalter: Übertragung an HA */}
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16, padding: '0 0 14px', marginBottom: 14, borderBottom: '1px solid var(--border)' }}>
+              <div>
+                <div style={{ fontWeight: 500, fontSize: 14 }}>{t('Daten an Home Assistant senden')}</div>
+                <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 3 }}>{t('Sensoren, Schalter und Events an Home Assistant übertragen. Ausgeschaltet findet keinerlei Übertragung statt – auch nicht per MQTT – und die FRITZ!Box wird dafür nicht im Hintergrund abgefragt. Sinnvoll, wenn du nur das Panel nutzt. Bereits angelegte Entitäten bleiben bestehen, werden aber nicht mehr aktualisiert.')}</div>
+              </div>
+              <SettingToggle on={haSettings.ha_push !== false}
+                onClick={() => setHaSettings(s => s ? { ...s, ha_push: s.ha_push === false } : s)}
+                title={haSettings.ha_push !== false ? t('Deaktivieren') : t('Aktivieren')} />
+            </div>
+
             {/* Status-Anzeige */}
             <div style={{
               display: 'flex', alignItems: 'center', gap: 10,
               marginBottom: 20, padding: '10px 14px',
               borderRadius: 8, border: '1px solid var(--border)',
-              background: !haSettings.ha_available ? 'rgba(107,114,128,0.06)' : (haSettings.ha_sensors || haSettings.mqtt_available) ? 'rgba(34,197,94,0.06)' : 'rgba(245,158,11,0.06)',
+              background: !haSettings.ha_available || haSettings.ha_push === false ? 'rgba(107,114,128,0.06)' : (haSettings.ha_sensors || haSettings.mqtt_available) ? 'rgba(34,197,94,0.06)' : 'rgba(245,158,11,0.06)',
             }}>
-              <div style={{ width: 8, height: 8, borderRadius: '50%', background: !haSettings.ha_available ? '#6b7280' : (haSettings.ha_sensors || haSettings.mqtt_available) ? '#22c55e' : '#f59e0b', flexShrink: 0 }} />
+              <div style={{ width: 8, height: 8, borderRadius: '50%', background: !haSettings.ha_available || haSettings.ha_push === false ? '#6b7280' : (haSettings.ha_sensors || haSettings.mqtt_available) ? '#22c55e' : '#f59e0b', flexShrink: 0 }} />
               <span style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
                 {!haSettings.ha_available
                   ? t('Kein SUPERVISOR_TOKEN – Sensor-Push nur im HA Add-on verfügbar')
+                  : haSettings.ha_push === false
+                  ? t('Übertragung an Home Assistant ausgeschaltet')
                   : haSettings.ha_sensors
                   ? t('REST-API aktiv – Sensoren werden via HA REST-API an Home Assistant gesendet')
                   : haSettings.mqtt_available
@@ -416,7 +475,7 @@ export default function System({ sid }: SystemProps) {
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '14px 0', borderBottom: '1px solid var(--border)' }}>
               <div>
                 <div style={{ fontWeight: 500, fontSize: 14 }}>{t('REST-API Fallback')}</div>
-                <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 3 }}>{t('Sensoren über HA REST-API senden wenn kein MQTT-Broker verfügbar ist')}</div>
+                <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 3 }}>{t('Sensoren über HA REST-API senden wenn kein MQTT-Broker verfügbar ist')} {t('Betrifft nur diesen Übertragungsweg – die Übertragung per MQTT schaltest du oben mit „Daten an Home Assistant senden" ab.')}</div>
               </div>
               <button
                 onClick={() => setHaSettings(s => s ? { ...s, ha_sensors: !s.ha_sensors } : s)}
@@ -474,7 +533,7 @@ export default function System({ sid }: SystemProps) {
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '14px 0', borderTop: '1px solid var(--border)' }}>
               <div>
                 <div style={{ fontWeight: 500, fontSize: 14 }}>{t('Telefonie-Sensoren')}</div>
-                <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 3 }}>{t('Letzter Anruf sowie letzter eingehender, verpasster und ausgehender Anruf an Home Assistant übertragen – je mit Name, Nummer und Zeit auch als eigene Sensoren. Nur sinnvoll, wenn Telefonie über die FRITZ!Box genutzt wird.')}</div>
+                <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 3 }}>{t('Letzter Anruf sowie letzter eingehender, verpasster, ausgehender und abgewiesener Anruf an Home Assistant übertragen – je mit Name, Nummer und Zeit auch als eigene Sensoren. Nur sinnvoll, wenn Telefonie über die FRITZ!Box genutzt wird.')}</div>
               </div>
               <button
                 onClick={() => setHaSettings(s => s ? { ...s, ha_phone_sensors: !s.ha_phone_sensors } : s)}
@@ -542,6 +601,24 @@ export default function System({ sid }: SystemProps) {
               </button>
             </div>
 
+            {/* Tempo des Feste-IP-Abgleichs */}
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16, padding: '14px 0', borderTop: '1px solid var(--border)' }}>
+              <div>
+                <div style={{ fontWeight: 500, fontSize: 14 }}>{t('Feste IP-Adressen abgleichen')}</div>
+                <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 3 }}>{t('FRITZ!Portal fragt im Hintergrund bei jedem Gerät einzeln nach, ob ihm seine IPv4 fest zugewiesen ist. Schnell: Die Liste ist nach wenigen Minuten vollständig, die FRITZ!Box ist dabei kurz stark beschäftigt. Schonend: nur wenige Geräte alle 5 Minuten – bei vielen Geräten dauert es einige Stunden, die FRITZ!Box bleibt aber flüssig bedienbar. Automatisch: schnell, solange die FRITZ!Box zügig antwortet, sonst schonend.')}</div>
+                {haSettings.box_slow && (
+                  <div style={{ fontSize: 12, color: '#f59e0b', marginTop: 6 }}>{t('Die FRITZ!Box antwortet gerade langsam – FRITZ!Portal fragt sie deshalb schonend ab.')}</div>
+                )}
+              </div>
+              <select value={haSettings.static_ip_scan || 'auto'}
+                onChange={e => setHaSettings(s => s ? { ...s, static_ip_scan: e.target.value as 'auto' | 'fast' | 'gentle' } : s)}
+                style={{ padding: '6px 10px', borderRadius: 6, border: '1px solid var(--border)', background: 'var(--bg-card)', color: 'var(--text-primary)', fontSize: 13, flexShrink: 0 }}>
+                <option value="auto">{t('Automatisch')}</option>
+                <option value="fast">{t('Schnell')}</option>
+                <option value="gentle">{t('Schonend')}</option>
+              </select>
+            </div>
+
             {/* Debug-Logging */}
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '14px 0', borderTop: '1px solid var(--border)' }}>
               <div>
@@ -578,6 +655,20 @@ export default function System({ sid }: SystemProps) {
             <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 10, opacity: 0.7 }}>
               {t('Änderungen werden sofort wirksam (kein Neustart nötig).')}
             </div>
+
+            {/* Aus Home Assistant entfernen (z. B. vor dem Deinstallieren) */}
+            {haSettings.ha_available && (
+              <div style={{ marginTop: 20, paddingTop: 16, borderTop: '1px solid var(--border)' }}>
+                <div style={{ fontWeight: 500, fontSize: 14 }}>{t('Aus Home Assistant entfernen')}</div>
+                <div style={{ fontSize: 12, color: 'var(--text-secondary)', margin: '3px 0 12px' }}>{t('Löscht alle Geräte, Sensoren und Schalter von FRITZ!Portal aus Home Assistant und schaltet die Übertragung aus. Vor dem Deinstallieren ausführen – sonst bleiben die MQTT-Einträge auf dem Broker und Home Assistant legt das Gerät nach jedem Neustart wieder an. Einschalten von „Daten an Home Assistant senden" legt alles neu an.')}</div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 14, flexWrap: 'wrap' }}>
+                  <button className="btn btn-danger" onClick={handleHaRemove} disabled={haRemoving}>
+                    {haRemoving ? t('Wird entfernt...') : t('Aus Home Assistant entfernen')}
+                  </button>
+                  {haRemoveMsg && <span style={{ fontSize: 13, color: haRemoveMsg.ok ? '#22c55e' : '#ef4444' }}>{haRemoveMsg.text}</span>}
+                </div>
+              </div>
+            )}
           </div>
         </div>
       )}

@@ -1,5 +1,5 @@
 name: "FRITZ!Portal"
-version: "1.5.4"
+version: "1.5.5"
 slug: "fritz-portal"
 description: "FRITZ!Box Dashboard für Home Assistant"
 url: "https://github.com/jayjojayson/FRITZ-Portal"
@@ -44,6 +44,8 @@ options:
   keep_session_alive: false
   traffic_history_server: false
   dashboard_card: true
+  ha_push: true
+  static_ip_scan: auto
 schema:
   fritzbox_host: "str"
   fritzbox_user: "str"
@@ -56,3 +58,5 @@ schema:
   keep_session_alive: bool
   traffic_history_server: bool
   dashboard_card: bool
+  ha_push: bool
+  static_ip_scan: list(auto|fast|gentle)

@@ -1,6 +1,6 @@
 # Changelog (Deutsch)
 
-## 1.5.4
+## 1.5.5
 
 Please, if you like FRITZ!Portal, I would appreciate a Star rating ⭐ from you.
 This helps the algorithm to boost the Add-on and motivates me. 
@@ -14,6 +14,22 @@ You can also support me with a coffee via ko-fi or PayPal.
 [![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/G2G01VCROJ) [![Support](https://img.shields.io/badge/%20-Support%20Me-steelblue?style=flat&logo=paypal&logoColor=white)](https://www.paypal.me/quadFlyerFW)
 
 ---
+
+- Fix (**FRITZ!Box-Weboberfläche bei großen Netzen dauerhaft überlastet**, [#44](https://github.com/jayjojayson/FRITZ-Portal/issues/44), gemeldet von [@berwil84afk](https://github.com/berwil84afk)): Bei einer 7590 AX mit 109 Geräten und 4 Repeatern reagierte die Weboberfläche der Box nicht mehr, solange FRITZ!Portal lief. Drei Ursachen sind behoben:
+  - Die Begrenzung auf 2 gleichzeitige Anfragen an die Weboberfläche hatte eine Lücke – beim Start liefen bis zu 7 parallel. Jetzt sind es wirklich höchstens 2.
+  - **Neuer automatischer Schonmodus:** FRITZ!Portal misst die Antwortzeit der Box. Braucht sie im Mittel länger als 4 s je Anfrage, läuft nur noch 1 Anfrage gleichzeitig, und danach folgt eine Pause so lang wie die Anfrage selbst – die Box ist so höchstens zur Hälfte ausgelastet und bleibt bedienbar. Antwortet sie wieder zügig, endet der Schonmodus. Beides steht im Protokoll.
+  - Die große Geräteliste der Box (`netDev`) wird nur noch einmal gleichzeitig abgerufen, alle Stellen teilen sich das Ergebnis. Bei langsamer Box wird sie seltener neu geholt (das Fünffache der letzten Abrufdauer, höchstens alle 5 min).
+- Neu (**Einstellung „Feste IP-Adressen abgleichen"** unter System, Option `static_ip_scan`): Wählbar, wie schnell FRITZ!Portal im Hintergrund je Gerät prüft, ob die IPv4 fest zugewiesen ist – **Schnell** (in wenigen Minuten vollständig), **Schonend** (3 Geräte alle 5 min, bei vielen Geräten einige Stunden, kaum Last) oder **Automatisch** (Standard: schnell, solange die Box zügig antwortet, sonst schonend).
+- Neu (**Einstellung „Daten an Home Assistant senden"** unter System, Option `ha_push`): Ausgeschaltet überträgt FRITZ!Portal gar nichts mehr an Home Assistant – keine Sensoren per MQTT oder REST, keine Schalter, keine Events – und fragt die Box dafür auch nicht mehr im Hintergrund ab. Für alle, die nur das Panel nutzen. Bisher war das nicht möglich: `ha_sensors` schaltet nur den REST-Weg, die Übertragung per MQTT lief immer. Das ist jetzt auch in Panel und Doku klargestellt.
+- Neu (**Telefonie-Sensoren – abgewiesene Anrufe**, [#45](https://github.com/jayjojayson/FRITZ-Portal/issues/45), Wunsch von [@hkbaldie](https://github.com/hkbaldie)): Neben eingehend, verpasst und ausgehend gibt es jetzt auch `sensor.fritzportal_last_rejected_call` für den letzten von der FRITZ!Box abgewiesenen Anruf (z. B. durch Rufsperre), samt eigenen Sensoren für Name, Nummer und Zeit (`…_name`, `…_number`, `…_time`). Teil der Option „Telefonie-Sensoren".
+- Neu (**„Aus Home Assistant entfernen"**, [#46](https://github.com/jayjojayson/FRITZ-Portal/issues/46), gemeldet von [@vzlgdu](https://github.com/vzlgdu)): Nach dem Deinstallieren blieb das Gerät „FRITZ!Portal" unter MQTT in Home Assistant, weil die Discovery-Einträge als *retained* Nachrichten auf dem Broker liegen und HA sie bei jedem Start neu einliest. Unter **System** gibt es jetzt den Knopf **„Aus Home Assistant entfernen"**: Er schaltet die Übertragung aus, liest alle tatsächlich vorhandenen FRITZ!Portal-Einträge vom Broker und löscht sie – inklusive einzeln freigegebener Geräte und Teil-Entitäten – sowie die REST-Sensoren. Einträge anderer Integrationen bleiben unberührt. Vor dem Deinstallieren einmal klicken; Wiedereinschalten legt alles neu an.
+
+## 1.5.4
+
+Please, if you like FRITZ!Portal, I would appreciate a Star rating ⭐ from you.
+This helps the algorithm to boost the Add-on and motivates me. 
+Thank you and thanks for nearly 3000 users and over 40k Downloads.
+You can also support me with a coffee via ko-fi or PayPal.
 
 - Neu (**Panel im Home-Assistant-Design**): Wie die Dashboard-Card lässt sich jetzt auch das Panel im Design von Home Assistant anzeigen – umschaltbar über den neuen Knopf **„▣ PORTAL" / „⌂ HA"** oben rechts im Header (vor Hell/Dunkel). Im HA-Design übernimmt das Panel Schrift, Farben und Hell/Dunkel des aktiven HA-Themes (auch eigene Themes); Karten sind abgerundet, Überschriften und Kacheln in normaler Schreibweise („Traffic live", „Aktive Geräte" …). Der Hell/Dunkel-Knopf zeigt dann „AUTO". Die Auswahl bleibt im Browser gespeichert.
 - Verbessert (**Mesh-Baum – auch Geräte direkt an der FRITZ!Box einklappbar**): Bisher ließen sich nur Zugangspunkte mit mehr als 10 Geräten einklappen; hingen genau 10 oder weniger Geräte an der Box oder einem Repeater, gab es keine Möglichkeit dazu. Jetzt ist jeder Zugangspunkt ab 2 Geräten auf- und zuklappbar – bis 10 Geräte startet er offen, darüber eingeklappt. Die Klappzeile („▴ 10 Geräte einklappen") steht direkt über der Geräteliste statt darunter, ist also ohne Scrollen erreichbar. Gilt für das Panel (Netzwerk → Mesh-Topologie, Ansicht „Kompakt") und die Dashboard-Card.
@@ -26,14 +42,6 @@ Please, if you like FRITZ!Portal, I would appreciate a Star rating ⭐ from you.
 This helps the algorithm to boost the Add-on and motivates me. 
 Thank you and thanks for nearly 3000 users and over 40k Downloads.
 You can also support me with a coffee via ko-fi or PayPal.
-
----
-
-[![README English](https://img.shields.io/badge/README-English-orange)](https://github.com/jayjojayson/FRITZ-Portal/blob/main/README_eng.md) [![README Deutsch](https://img.shields.io/badge/README-Deutsch-orange)](https://github.com/jayjojayson/FRITZ-Portal) 
-
-[![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/G2G01VCROJ) [![Support](https://img.shields.io/badge/%20-Support%20Me-steelblue?style=flat&logo=paypal&logoColor=white)](https://www.paypal.me/quadFlyerFW)
-
----
 
 - Neu (**Telefonie-Sensoren – Name, Nummer und Zeit als eigene Entitäten**, [#43](https://github.com/jayjojayson/FRITZ-Portal/issues/43), Wunsch von [@ms1958](https://github.com/ms1958)): Für den letzten eingehenden, verpassten und ausgehenden Anruf gibt es jetzt je drei eigene Sensoren – `…_name`, `…_number` und `…_time` (z. B. `sensor.fritzportal_last_incoming_call_number`). Die Zeit ist ein echter Zeitstempel in der Zeitzone von Home Assistant und lässt sich in Automationen und auf Displays frei formatieren. Neu ist außerdem `sensor.fritzportal_last_outgoing_call` (letzter ausgehender Anruf). Die bisherigen Sensoren bekommen zusätzlich das Attribut `timestamp`. Alles Teil der Option „Telefonie-Sensoren" – beim Deaktivieren werden auch die neuen Entitäten wieder entfernt.
 - Neu (**Dashboard-Card – Netzwerk-Grafik passt sich der Größe an**, Wunsch aus dem Forum): Die Grafik war auf 560 px Höhe begrenzt und blieb z. B. auf einem Wandtablet klein. Jetzt wächst sie mit der Breite der Karte bis 80 % der Bildschirmhöhe. Neue Option `topology_height` (px, 0 = automatisch) begrenzt die Höhe bei Bedarf fest.
@@ -48,14 +56,6 @@ You can also support me with a coffee via ko-fi or PayPal.
 Please, if you like FRITZ!Portal, I would appreciate a Star rating ⭐ from you.
 This helps the algorithm to boost the Add-on. Thank you.
 You can also support me with a coffee via ko-fi or PayPal.
-
----
-
-[![README English](https://img.shields.io/badge/README-English-orange)](https://github.com/jayjojayson/FRITZ-Portal/blob/main/README_eng.md) [![README Deutsch](https://img.shields.io/badge/README-Deutsch-orange)](https://github.com/jayjojayson/FRITZ-Portal) 
-
-[![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/G2G01VCROJ) [![Support](https://img.shields.io/badge/%20-Support%20Me-steelblue?style=flat&logo=paypal&logoColor=white)](https://www.paypal.me/quadFlyerFW)
-
----
 
 - **Sicherheit** (**wichtiges Update**, [GHSA-h565-vx6r-3rhv](https://github.com/jayjojayson/FRITZ-Portal/security/advisories/GHSA-h565-vx6r-3rhv), gemeldet von [**@Trizompa**](https://github.com/Trizompa) – vielen Dank!): Das Add-on läuft im Host-Netz und war dadurch unter `http://<HA-IP>:3003` für jedes Gerät im Heimnetz erreichbar – an der Anmeldung von Home Assistant vorbei. Zusätzlich gab `/api/fritz/auto-session` jedem Aufrufer eine feste Sitzungs-ID heraus, mit der sich die komplette FRITZ!Box-Steuerung nutzen ließ (z. B. Geräte sperren, WLAN-Passwörter lesen, Neustart). Behoben:
   - Als HA-Add-on nimmt der Server nur noch Anfragen über HA-Ingress (Supervisor-Proxy) und von localhost an; alle anderen Anfragen aus dem Netz werden mit 403 abgelehnt und im Protokoll vermerkt. Zugriff ist damit nur noch über die HA-Seitenleiste möglich (setzt eine HA-Anmeldung als Administrator voraus).
@@ -93,18 +93,6 @@ You can also support me with a coffee via ko-fi or PayPal.
 
 - Fix (**Dashboard-Card zeigt nichts / „keine Sensoren"**): Seit Home Assistant 2026.4 wird das Feld `object_id` der MQTT-Discovery ignoriert. Neu angelegte Entitäten bekamen dadurch IDs aus Gerätename und Sensorname (z. B. `sensor.fritz_portal_cpu_auslastung` statt `sensor.fritzportal_cpu`) – die Card fand sie nicht und blieb leer. Das Add-on sendet jetzt zusätzlich `default_entity_id`, neue Installationen erhalten wieder die dokumentierten IDs. Die Card findet bereits anders benannte Entitäten über ihre `unique_id` in der Entity-Registry – bestehende Installationen funktionieren ohne Umbenennen.
 - Danke an Nicknol für das Feedback zur neuen Dashboard-Card
-
----
-
-If you like FRITZ!Portal, I would appreciate a Star rating ⭐ from you.
-This helps the algorithm to boost the Add-on. Thank you.
-You can also support me with a coffee via ko-fi or PayPal.
-
----
-
-[![README English](https://img.shields.io/badge/README-English-orange)](https://github.com/jayjojayson/FRITZ-Portal/blob/main/README_eng.md) [![README Deutsch](https://img.shields.io/badge/README-Deutsch-orange)](https://github.com/jayjojayson/FRITZ-Portal) 
-
-[![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/G2G01VCROJ) [![Support](https://img.shields.io/badge/%20-Support%20Me-steelblue?style=flat&logo=paypal&logoColor=white)](https://www.paypal.me/quadFlyerFW)
 
 ## 1.4.9
 

@@ -22,7 +22,7 @@
  *   topology_name_length: 16 # Netzwerk-Grafik: Zeichen je Gerätename (8–40)
  */
 
-const CARD_VERSION = '1.5.4';
+const CARD_VERSION = '1.5.5';
 const ALL_SECTIONS = ['system', 'wan', 'traffic', 'traffic_stats', 'hosts', 'mesh', 'topology', 'wlan', 'phone', 'smarthome'];
 const SECTION_LABELS = {
   system: 'System (CPU, RAM, Temperatur, Geräte)',

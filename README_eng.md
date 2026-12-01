@@ -9,10 +9,10 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/Home%20Assistant-App-41BDF5?logo=home-assistant&logoColor=white" alt="HA App"/>
-  <img src="https://img.shields.io/badge/Version-1.5.4-blue" alt="Version"/>
+  <img src="https://img.shields.io/badge/Version-1.5.5-blue" alt="Version"/>
   <img src="https://img.shields.io/badge/Architecture-amd64%20%7C%20aarch64%20%7C%20armhf-green" alt="Arch"/>
   <img src="https://img.shields.io/badge/License-MIT-lightgrey" alt="License"/>
-  <img src="https://img.shields.io/badge/Downloads-47.9K-blue" alt="Downloads"/>
+  <img src="https://img.shields.io/badge/Downloads-55.0K-blue" alt="Downloads"/>
   <a href="README.md"><img src="https://img.shields.io/badge/README-De-lightblue" alt="Deutsch"/></a>
 </p>
 <p align="center">
@@ -84,12 +84,14 @@ If you like the App, I would appreciate a Star rating ⭐ from you. 🤗
 | `fritzbox_host` | Hostname or IP of the Fritz!Box | `fritz.box` |
 | `fritzbox_user` | Fritz!Box username | – |
 | `fritzbox_password` | Fritz!Box password | – |
-| `ha_sensors` | Enable REST API fallback (only needed without MQTT broker) | `false` |
+| `ha_push` | Send data to Home Assistant: sensors, switches and events. **Off = nothing is sent to HA at all, not via MQTT either**, and the FRITZ!Box is not polled in the background for it – for anyone who only uses the panel (v1.5.5+) | `true` |
+| `ha_sensors` | Enable REST API fallback (only needed without MQTT broker). Only affects this transport – sending via MQTT is switched off with `ha_push` | `false` |
 | `ha_sensors_interval` | System sensor interval (seconds) | `60` |
 | `ha_sensors_traffic_interval` | Traffic sensor interval (seconds) | `300` |
-| `ha_phone_sensors` | Enable telephony sensors: last call plus last incoming, missed and outgoing call (with number & name, each also as separate name/number/time sensors) as HA sensors – only useful if telephony runs through the FRITZ!Box | `false` |
+| `ha_phone_sensors` | Enable telephony sensors: last call plus last incoming, missed, outgoing and rejected call (with number & name, each also as separate name/number/time sensors) as HA sensors – only useful if telephony runs through the FRITZ!Box | `false` |
 | `keep_session_alive` | Keep the FRITZ!Box session permanently open – required for continuous HA sensor updates even when the portal is not actively opened. **Increases load on the FRITZ!Box and can compete with HA's built-in Fritz!SmartHome integration** – only enable when the sensors really must be updated 24/7. **Also required to switch WLAN from HA while the portal is not open.** | `false` |
 | `traffic_history_server` | Continuously collect the download/upload history (last 30 min) on the server so the dashboard chart is fully filled immediately when you return – regardless of whether the portal was open. Costs slightly more FRITZ!Box load. Without this option the history is stored in the browser (localStorage) only. | `false` |
+| `static_ip_scan` | Pace of the background check whether each device's IPv4 is permanently assigned: `fast` (complete within minutes, briefly high load), `gentle` (a few devices every 5 min, takes hours with many devices, hardly any load) or `auto` (fast as long as the box responds quickly) – v1.5.5+ | `auto` |
 | `debug_logging` | Log all API requests (TR-064, data.lua) to the protocol – useful for troubleshooting, otherwise leave off | `false` |
 | `dashboard_card` | Copy the dashboard card to `/config/www/fritz-portal/` on start and register it as a Lovelace resource | `true` |
 
@@ -112,6 +114,8 @@ If you like the App, I would appreciate a Star rating ⭐ from you. 🤗
 > **MQTT Discovery:** FRITZ!Portal **always sends sensor data via MQTT** to Home Assistant automatically. All sensors are registered as a single **„FRITZ!Portal"** device in the HA device overview, where they can be individually renamed, categorised and used on dashboards.
 >
 > **No MQTT broker available?** Enable the **REST API fallback** in the app configuration (`ha_sensors: true`) or directly in the FRITZ!Portal GUI. Sensors will then appear as individual entities under *Settings → Entities*. To avoid duplicate entities, only one method should be active at a time.
+>
+> **Uninstalling:** First click **System → "Remove from Home Assistant"** in the panel (v1.5.5+). The MQTT entries are stored as *retained* messages on the broker – without this step Home Assistant recreates the "FRITZ!Portal" device after every restart. The button deletes all FRITZ!Portal devices, sensors and switches (MQTT and REST) and switches sending off.
 >
 ---
 
@@ -394,8 +398,9 @@ these sensors to Home Assistant – via MQTT Discovery and/or the REST API fallb
 | `sensor.fritzportal_last_incoming_call` | Last accepted incoming call |
 | `sensor.fritzportal_last_missed_call` | Last missed call |
 | `sensor.fritzportal_last_outgoing_call` | Last outgoing call (v1.5.3+) |
+| `sensor.fritzportal_last_rejected_call` | Last rejected call, e.g. by call blocking (v1.5.5+) |
 
-**Individual values (v1.5.3+):** For incoming, missed and outgoing there are three additional sensors
+**Individual values (v1.5.3+):** For incoming, missed, outgoing and rejected there are three additional sensors
 each – handy e.g. to send the values to a display via MQTT or to use them directly in automations
 without reading attributes:
 
@@ -405,7 +410,7 @@ without reading attributes:
 | `sensor.fritzportal_last_incoming_call_number` | Phone number (`Unbekannt` if withheld) |
 | `sensor.fritzportal_last_incoming_call_time` | Time as a timestamp (`device_class: timestamp`, time zone from HA) |
 
-The same with `last_missed_call_…` and `last_outgoing_call_…`. Without a matching call in the list the
+The same with `last_missed_call_…`, `last_outgoing_call_…` and `last_rejected_call_…` (v1.5.5+). Without a matching call in the list the
 value is `-`, or "unknown" for the time.
 
 The **sensor value** is the name of the remote party (from the FRITZ!Box phone book, fallback: phone

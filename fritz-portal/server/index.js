@@ -29,43 +29,83 @@ function debugLog(...args) {
   if (debugLogging) console.log('[DEBUG]', ...args);
 }
 
-// ── Rate-Limiter: data.lua max. 2 parallel + 400ms Mindestabstand, SOAP (:49000)
+// ── Rate-Limiter: data.lua max. 2 parallel (Schonmodus: 1) + 400ms Mindestabstand, SOAP (:49000)
 //    max. 6 parallel. Verhindert Session-Spam auf der Fritz!Box und stabilisiert die
 //    parallele Nutzung mit der Fritz-SmartHome-Integration in HA (BUG-01/02).
 // acquireDataLuaSlot() gibt einen Release-Callback zur\u00fcck \u2013 Endpunkte mit eigenem
 // Timeout (z.B. Mesh) holen erst den Slot und starten *dann* ihren Timer, damit die
 // Queue-Wartezeit nicht vom Timeout-Budget abgezogen wird.
 const _origFetch = globalThis.fetch;
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 let _dataInflight = 0;
 let _dataWaiting = 0;
-let _dataLastMs = 0;
+let _dataNextStart = 0; // frühester Start der nächsten Anfrage (Mindestabstand/Pause)
 let _soapInflight = 0;
+
+// Schonmodus: Antwortet die Weboberfläche der Box langsam (große Netze, schwache Box),
+// läuft nur noch 1 Anfrage gleichzeitig, und nach jeder Anfrage folgt eine Pause so lang
+// wie die Anfrage selbst – die Box ist so höchstens zur Hälfte ausgelastet und ihre eigene
+// Weboberfläche bleibt bedienbar. Grundlage ist der gleitende Mittelwert der Antwortzeiten.
+const DATA_SLOW_ENTER_MS = 4000;  // ab dieser mittleren Antwortzeit Schonmodus …
+const DATA_SLOW_LEAVE_MS = 2000;  // … und erst darunter wieder Normalbetrieb (Hysterese)
+const DATA_MAX_PAUSE_MS  = 30000;
+let dataLuaAvgMs = 0;
+let dataLuaSlow = false;
+const dataLuaLimit = () => (dataLuaSlow ? 1 : 2);
+function recordDataLuaDuration(ms) {
+  dataLuaAvgMs = dataLuaAvgMs ? dataLuaAvgMs * 0.7 + ms * 0.3 : ms;
+  if (!dataLuaSlow && dataLuaAvgMs > DATA_SLOW_ENTER_MS) {
+    dataLuaSlow = true;
+    console.log(`FRITZ!Box antwortet langsam (Ø ${(dataLuaAvgMs / 1000).toFixed(1)} s je Anfrage) – Schonmodus: 1 Anfrage gleichzeitig, mit Pausen`);
+  } else if (dataLuaSlow && dataLuaAvgMs < DATA_SLOW_LEAVE_MS) {
+    dataLuaSlow = false;
+    console.log(`FRITZ!Box antwortet wieder zügig (Ø ${(dataLuaAvgMs / 1000).toFixed(1)} s) – Schonmodus beendet`);
+  }
+}
+
 async function acquireDataLuaSlot() {
   _dataWaiting++;
-  while (_dataInflight >= 2) await new Promise(r => setTimeout(r, 60));
-  _dataWaiting--;
-  const gap = 400 - (Date.now() - _dataLastMs);
-  if (gap > 0) await new Promise(r => setTimeout(r, gap));
-  _dataLastMs = Date.now();
+  while (_dataInflight >= dataLuaLimit()) await sleep(60);
+  // Platz sofort belegen (ohne await zwischen Prüfung und Belegen). Vorher lag die
+  // 400-ms-Pause dazwischen – mehrere Wartende kamen gleichzeitig durch (bis zu 6 parallel).
   _dataInflight++;
-  debugLog(`data.lua \u2191 (${_dataInflight} aktiv)`);
-  return () => { _dataInflight--; debugLog(`data.lua \u2193 (${_dataInflight} aktiv)`); };
+  _dataWaiting--;
+  // Startzeit reservieren: 400 ms Mindestabstand bzw. die Pause des Schonmodus
+  const start = Math.max(Date.now(), _dataNextStart);
+  _dataNextStart = start + 400;
+  if (start > Date.now()) await sleep(start - Date.now());
+  const t0 = Date.now();
+  debugLog(`data.lua \u2191 (${_dataInflight} aktiv${dataLuaSlow ? ', Schonmodus' : ''})`);
+  return () => {
+    const ms = Date.now() - t0;
+    recordDataLuaDuration(ms);
+    if (dataLuaSlow) _dataNextStart = Math.max(_dataNextStart, Date.now() + Math.min(ms, DATA_MAX_PAUSE_MS));
+    _dataInflight--;
+    debugLog(`data.lua \u2193 (${_dataInflight} aktiv, ${(ms / 1000).toFixed(1)} s)`);
+  };
 }
-// Für Hintergrundarbeit: warten, bis gerade niemand die Weboberfläche abfragt – so
-// bremst z. B. der Feste-IP-Abgleich weder Panel noch Sensoren aus
+// Für Hintergrundarbeit: warten, bis gerade niemand die Weboberfläche abfragt (inkl. einer
+// laufenden Pause des Schonmodus) – so bremst z. B. der Feste-IP-Abgleich weder Panel noch Sensoren aus
 async function waitDataLuaIdle() {
-  while (_dataInflight > 0 || _dataWaiting > 0) await new Promise(r => setTimeout(r, 250));
+  while (_dataInflight > 0 || _dataWaiting > 0 || Date.now() < _dataNextStart) await sleep(250);
 }
 async function acquireSoapSlot() {
   while (_soapInflight >= 6) await new Promise(r => setTimeout(r, 40));
   _soapInflight++;
   return () => { _soapInflight--; };
 }
+// Antwort vollständig lesen, solange der Platz belegt ist: Die Box liefert große Seiten
+// (z. B. netDev) noch lange nach den Headern – sonst wäre der Platz zu früh frei und die
+// gemessene Antwortzeit zu kurz. Aufrufer bekommen eine gleichwertige Response zurück.
+async function bufferResponse(res) {
+  const body = await res.arrayBuffer();
+  return new Response(body, { status: res.status, statusText: res.statusText, headers: res.headers });
+}
 globalThis.fetch = async function patchedFetch(url, opts) {
   const urlStr = typeof url === 'string' ? url : (url?.href ?? String(url ?? ''));
   if (urlStr.includes('/data.lua')) {
     const release = await acquireDataLuaSlot();
-    try { return await _origFetch(url, opts); } finally { release(); }
+    try { return await bufferResponse(await _origFetch(url, opts)); } finally { release(); }
   }
   if (urlStr.includes(':49000')) {
     const release = await acquireSoapSlot();
@@ -104,6 +144,8 @@ try {
     if (opts.dashboard_card               !== undefined && !process.env.DASHBOARD_CARD)                process.env.DASHBOARD_CARD               = String(opts.dashboard_card);
     if (opts.keep_session_alive           !== undefined && !process.env.KEEP_SESSION_ALIVE)            process.env.KEEP_SESSION_ALIVE           = String(opts.keep_session_alive);
     if (opts.traffic_history_server       !== undefined && !process.env.TRAFFIC_HISTORY_SERVER)        process.env.TRAFFIC_HISTORY_SERVER       = String(opts.traffic_history_server);
+    if (opts.ha_push                      !== undefined && !process.env.HA_PUSH)                       process.env.HA_PUSH                      = String(opts.ha_push);
+    if (opts.static_ip_scan               !== undefined && !process.env.STATIC_IP_SCAN)                process.env.STATIC_IP_SCAN               = String(opts.static_ip_scan);
     if (opts.debug_logging !== undefined) debugLogging = !!opts.debug_logging;
     console.log('HA Add-on: Fritz!Box-Optionen geladen (' + opts.fritzbox_host + ')' + (debugLogging ? ' [Debug-Logging aktiv]' : ''));
   }
@@ -326,7 +368,7 @@ function trackNewHosts(hosts) {
 
 // HA-Event über die Core-REST-API auslösen (nutzbar als Automations-Trigger)
 async function fireHaEvent(type, data) {
-  if (!HA_TOKEN) return;
+  if (!HA_TOKEN || !haPushEnabled) return;
   try {
     await fetch(`${HA_API}/events/${type}`, {
       method: 'POST',
@@ -1106,9 +1148,26 @@ async function getDeviceInfoViaSoap(host, username, password, controlUrls) {
 // mehr Infos (conn_type, conn_speed, wlan_band, port) als TR-064 SOAP. Wir cachen 15 s
 // und reichen die Daten an /api/fritz/hosts UND /api/fritz/mesh weiter.
 let netDevKeysLogged = false;
+// Bei großen Netzen ist netDev die aufwendigste Seite der Box (109 Geräte: 10–20 s). Daher:
+// - nur EIN Abruf gleichzeitig – weitere Aufrufer (Geräteliste, Mesh, Topologie-Push) warten
+//   auf dessen Ergebnis, statt eigene Abrufe zu starten
+// - Cache-Dauer passend zur Antwortzeit: mindestens 15 s, sonst das Fünffache des letzten
+//   Abrufs (höchstens 5 min) – eine langsame Box wird entsprechend seltener gefragt
+let netDevInflight = null;
+let netDevLastMs = 0;
+const netDevTtl = () => Math.min(300000, Math.max(15000, netDevLastMs * 5));
 async function fetchNetDevMap(session) {
-  const cached = getCached('netdev-map', 15000);
+  const cached = getCached('netdev-map', netDevTtl());
   if (cached) return cached;
+  if (netDevInflight) return netDevInflight;
+  const t0 = Date.now();
+  netDevInflight = fetchNetDevMapFresh(session)
+    // Leere Antwort (Login weg, Fehler) → kurze Cache-Dauer, damit bald neu versucht wird
+    .then(map => { netDevLastMs = map.size ? Date.now() - t0 : 0; return map; })
+    .finally(() => { netDevInflight = null; });
+  return netDevInflight;
+}
+async function fetchNetDevMapFresh(session) {
   const webSid = await getCachedWebSid(session);
   if (!webSid) { const empty = new Map(); setCached('netdev-map', empty, 5000); return empty; }
   try {
@@ -1272,9 +1331,21 @@ async function fetchEditDeviceStatic(session, uid) {
 let staticScanRunning = false;
 const STATIC_START_DELAY = 60000; // erster Abgleich erst nach dem Start-Ansturm (Panel, Sensoren)
 const serverStartedAt = Date.now();
+// Tempo des Abgleichs (Einstellung „Feste IP-Adressen abgleichen" unter System):
+//  fast   – bis zu 40 Geräte je Durchlauf, kurze Pausen: Liste schnell vollständig
+//  gentle – 3 Geräte je Durchlauf, höchstens alle 5 min, lange Pausen: kaum Last, dauert Stunden
+//  auto   – fast, solange die Box zügig antwortet; im Schonmodus (langsame Box) gentle
+const STATIC_SCAN_MODES = ['auto', 'fast', 'gentle'];
+let staticScanMode = STATIC_SCAN_MODES.includes(process.env.STATIC_IP_SCAN) ? process.env.STATIC_IP_SCAN : 'auto';
+const STATIC_GENTLE_BATCH = 3;
+const STATIC_GENTLE_EVERY = 5 * 60 * 1000;
+let staticLastRun = 0;
+const staticScanGentle = () => staticScanMode === 'gentle' || (staticScanMode === 'auto' && dataLuaSlow);
 async function refreshStaticFlags(session, netDevMap) {
   if (staticScanRunning || !netDevMap?.size || Date.now() - serverStartedAt < STATIC_START_DELAY) return;
+  if (staticScanGentle() && Date.now() - staticLastRun < STATIC_GENTLE_EVERY) return;
   staticScanRunning = true;
+  staticLastRun = Date.now();
   let changed = 0;
   try {
     // netDev listet aktive Geräte zuerst – die sind damit auch zuerst aktuell
@@ -1282,10 +1353,13 @@ async function refreshStaticFlags(session, netDevMap) {
       .filter(([mac, dev]) => dev?.UID && !(Date.now() - (staticFlags[mac]?.t || 0) < STATIC_MAX_AGE))
       .slice(0, STATIC_BATCH);
     for (const [mac, dev] of due) {
+      // Wird die Box während des Durchlaufs langsam (oder ist „schonend" gewählt): nach
+      // wenigen Geräten aufhören, der Rest folgt beim nächsten Durchlauf
+      if (staticScanGentle() && changed >= STATIC_GENTLE_BATCH) break;
       // Nachrangig: nur fragen, wenn sonst nichts ansteht (eine Abfrage dauert ~0,6 s –
       // ohne das belegte der erste Abgleich minutenlang einen der zwei data.lua-Plätze)
       await waitDataLuaIdle();
-      await new Promise(r => setTimeout(r, 300));
+      await sleep(staticScanGentle() ? Math.max(10000, 2 * dataLuaAvgMs) : 300);
       const v = await fetchEditDeviceStatic(session, dev.UID);
       if (v === null) break; // Web-Login weg oder Format unbekannt – beim nächsten Mal erneut
       setStaticFlag(mac, v);
@@ -2997,7 +3071,8 @@ app.get('/api/fritz/mesh', async (req, res) => {
     const timer = setTimeout(() => ctrl.abort(), ms);
     try {
       // Direkt _origFetch – sonst würde patchedFetch einen zweiten Slot holen.
-      return await (needsDataSlot || needsSoapSlot
+      if (needsDataSlot) return await bufferResponse(await _origFetch(url, { ...opts, signal: ctrl.signal }));
+      return await (needsSoapSlot
         ? _origFetch(url, { ...opts, signal: ctrl.signal })
         : fetch(url, { ...opts, signal: ctrl.signal }));
     } finally {
@@ -3876,6 +3951,10 @@ let keepSessionAlive     = process.env.KEEP_SESSION_ALIVE === 'true';
 // durchgehend (auch bei geschlossenem Portal), damit das Dashboard-Chart beim
 // Zurückkehren die kompletten 30 min zeigt – kostet etwas mehr FritzBox-Last.
 let trafficHistoryServer = process.env.TRAFFIC_HISTORY_SERVER === 'true';
+// Daten an Home Assistant senden (Standard: an). Aus = keinerlei Übertragung an HA: keine
+// Sensoren per MQTT oder REST, keine Schalter/Geräte, keine Events – und damit auch keine
+// Hintergrundabfragen der Box dafür. Für alle, die nur das Panel nutzen.
+let haPushEnabled = process.env.HA_PUSH !== 'false';
 // Optionale Dashboard-Boxen „Letzte Anrufe" und „SmartHome" (Standard: an)
 let dashboardCalls     = true;
 let dashboardSmartHome = true;
@@ -3890,6 +3969,8 @@ try {
     if (s.keep_session_alive !== undefined)     keepSessionAlive     = !!s.keep_session_alive;
     if (s.traffic_history_server !== undefined) trafficHistoryServer = !!s.traffic_history_server;
     if (s.dashboard_calls !== undefined)        dashboardCalls       = !!s.dashboard_calls;
+    if (s.ha_push !== undefined)                haPushEnabled        = !!s.ha_push;
+    if (STATIC_SCAN_MODES.includes(s.static_ip_scan)) staticScanMode = s.static_ip_scan;
     if (s.dashboard_smarthome !== undefined)    dashboardSmartHome   = !!s.dashboard_smarthome;
   }
 } catch {}
@@ -3898,6 +3979,11 @@ try {
 let mqttAvailable = false;
 
 async function publishMqtt(topic, payload, retain = false) {
+  if (!haPushEnabled) return false;
+  return publishMqttRaw(topic, payload, retain);
+}
+// Ohne Sperre – nur für „Aus Home Assistant entfernen", das bei ausgeschalteter Übertragung löscht
+async function publishMqttRaw(topic, payload, retain = false) {
   try {
     const payloadStr = typeof payload === 'object' ? JSON.stringify(payload) : String(payload);
     const res = await fetch(`${HA_API}/services/mqtt/publish`, {
@@ -3944,6 +4030,8 @@ const PHONE_CALL_KINDS = [
   { id: 'last_incoming_call', name: 'Letzter eingehender Anruf', icon: 'mdi:phone-incoming', types: ['1', '9'] },
   { id: 'last_missed_call',   name: 'Letzter verpasster Anruf',  icon: 'mdi:phone-missed',   types: ['2'] },
   { id: 'last_outgoing_call', name: 'Letzter ausgehender Anruf', icon: 'mdi:phone-outgoing', types: ['3', '11'] },
+  // Typ 10 = von der Box abgewiesen (z. B. Rufsperre, Rufnummer unterdrückt) – Wunsch aus #45
+  { id: 'last_rejected_call', name: 'Letzter abgewiesener Anruf', icon: 'mdi:phone-cancel', types: ['10'] },
 ];
 const PHONE_DETAIL_FIELDS = [
   { suffix: 'name',   name: 'Name',   icon: 'mdi:account' },
@@ -3967,7 +4055,7 @@ const MQTT_TRAFFIC_SENSORS = [
 ];
 
 async function publishMqttDiscovery() {
-  if (!HA_TOKEN) return;
+  if (!HA_TOKEN || !haPushEnabled) return;
   console.log('MQTT Discovery: Teste Broker-Verbindung...');
   const ok = await publishMqtt('fritzportal/status', 'online', true);
   if (!ok) { mqttAvailable = false; console.log('MQTT Discovery: Broker nicht erreichbar – REST-API Fallback aktivieren falls Sensoren gewünscht'); return; }
@@ -4072,21 +4160,35 @@ function retryMqttBroker() {
   mqttBrokerRetry = setTimeout(() => { mqttBrokerRetry = null; connectMqttBroker().catch(() => {}); }, MQTT_BROKER_RETRY_MS);
 }
 
+function stopMqttBroker() {
+  if (mqttBrokerRetry) { clearTimeout(mqttBrokerRetry); mqttBrokerRetry = null; }
+  if (mqttBrokerClient) {
+    mqttBrokerClient.removeAllListeners('close');
+    mqttBrokerClient.end(true);
+    mqttBrokerClient = null;
+    console.log('MQTT-Broker: Verbindung beendet (Übertragung an Home Assistant ausgeschaltet)');
+  }
+}
+
+// Zugangsdaten des Brokers (Mosquitto-Add-on) vom Supervisor; wirft mit Klartext-Grund
+async function fetchMqttServiceInfo() {
+  let r;
+  try {
+    r = await fetch('http://supervisor/services/mqtt', { headers: { 'Authorization': `Bearer ${HA_TOKEN}` } });
+  } catch (e) { throw new Error(`Service-Discovery fehlgeschlagen (${e.message})`); }
+  if (!r.ok) throw new Error(`Service-Discovery nicht verfügbar (HTTP ${r.status})`);
+  return (await r.json())?.data || null;
+}
+const mqttServiceUrl = (info) => `${info.ssl ? 'mqtts' : 'mqtt'}://${info.host}:${info.port || 1883}`;
+
 async function connectMqttBroker() {
-  if (!HA_TOKEN || mqttBrokerClient) return;
+  if (!HA_TOKEN || !haPushEnabled || mqttBrokerClient) return;
   const inactive = 'Schaltbefehle aus HA (WLAN, Internetzugang, WoL) inaktiv, weitere Versuche alle 5 min';
   let info;
   try {
-    const r = await fetch('http://supervisor/services/mqtt', {
-      headers: { 'Authorization': `Bearer ${HA_TOKEN}` },
-    });
-    if (!r.ok) {
-      logBrokerFail(`MQTT-Broker: Service-Discovery nicht verfügbar (HTTP ${r.status}) – ${inactive}`);
-      return retryMqttBroker();
-    }
-    info = (await r.json())?.data;
+    info = await fetchMqttServiceInfo();
   } catch (e) {
-    logBrokerFail(`MQTT-Broker: Service-Discovery fehlgeschlagen (${e.message}) – ${inactive}`);
+    logBrokerFail(`MQTT-Broker: ${e.message} – ${inactive}`);
     return retryMqttBroker();
   }
   if (!info?.host) {
@@ -4155,7 +4257,7 @@ const HA_DEV_MISSING_LIMIT = 3;
 const HA_DEV_MISSING_MS = 5 * 60 * 1000;
 
 const haExportedMacs = () => Object.entries(deviceOverrides).filter(([, o]) => o?.ha).map(([mac]) => mac);
-const haDevicesAvailable = () => !!HA_TOKEN && mqttAvailable;
+const haDevicesAvailable = () => !!HA_TOKEN && haPushEnabled && mqttAvailable;
 
 async function publishHaDeviceDiscovery(host) {
   const id = haDevId(host.mac);
@@ -4207,6 +4309,7 @@ async function removeHaDevice(mac) {
 
 let haDevSyncRunning = false;
 async function syncHaDevices() {
+  if (!haPushEnabled) return;
   const macs = haExportedMacs();
   if (!macs.length || !haDevicesAvailable() || haDevSyncRunning) return;
   const session = [...sessions.values()][0];
@@ -4311,6 +4414,7 @@ app.post('/api/fritz/device/ha-export', async (req, res) => {
 });
 
 async function setState(entityId, state, attributes = {}) {
+  if (!haPushEnabled) return;
   try {
     await fetch(`${HA_API}/states/${entityId}`, {
       method: 'POST',
@@ -4410,6 +4514,7 @@ function orderHostsForHa(hosts) {
 }
 
 async function pushFastSensorsToHA() {
+  if (!haPushEnabled) return;
   if (!HA_TOKEN) return;
   const eco     = getCached('eco-stats',     120000) || {};
   // Hosts/IP-Belegung aktiv nachladen (60 s/30 s gecacht) – nicht nur lesen, was der
@@ -4522,6 +4627,7 @@ const NET_ENTITIES = {
 // ohne Smart Home. Die Liste kommt aus dem 60-s-Cache (AHA bzw. Smart-Home-REST-API).
 let smartHomeEmptySince = 0;
 async function pushSmartHomeSensorToHA() {
+  if (!haPushEnabled) return;
   if (!HA_TOKEN) return;
   const session = [...sessions.values()][0];
   if (!session) return;
@@ -4592,6 +4698,7 @@ let lastExternalIp = '';
 // WAN-Status im schnellen Intervall – Verbindungsabbrüche sollen zeitnah in HA ankommen
 // (Issue #33: „Sensor DSL up/down für Skripte", „DSL oder LTE?")
 async function pushWanSensorsToHA() {
+  if (!haPushEnabled) return;
   if (!HA_TOKEN) return;
   const session = [...sessions.values()][0];
   if (!session) return;
@@ -4626,6 +4733,7 @@ async function pushWanSensorsToHA() {
 // sofort (pushTopologySoon), damit die Card nicht minutenlang den alten Stand zeigt.
 let lastTopologyJson = '';
 async function pushTopologyToHA(force = false) {
+  if (!haPushEnabled) return;
   if (!HA_TOKEN) return;
   const session = [...sessions.values()][0];
   if (!session) return;
@@ -4664,6 +4772,7 @@ function pushTopologySoon() {
 }
 
 async function pushInfraSensorsToHA() {
+  if (!haPushEnabled) return;
   if (!HA_TOKEN) return;
   const session = [...sessions.values()][0];
   if (!session) return;
@@ -4753,6 +4862,7 @@ function callToSensorPayload(call) {
 }
 
 async function pushPhoneSensorsToHA() {
+  if (!haPushEnabled) return;
   if (!HA_TOKEN || !haPhoneSensorsEnabled) return;
   const session = [...sessions.values()][0];
   if (!session) return;
@@ -4818,6 +4928,7 @@ async function pushPhoneSensorsToHA() {
 }
 
 async function pushTrafficSensorsToHA() {
+  if (!haPushEnabled) return;
   if (!HA_TOKEN) return;
   // Cache mit großzügigem TTL lesen (doppeltes Intervall als Puffer)
   let tc = getCached('traffic-counters', haTrafficIntervalSec * 2 * 1000);
@@ -4877,6 +4988,12 @@ function startHaTimers() {
   haTrafficTimer = null;
   if (!HA_TOKEN) {
     console.log('HA Sensor Push deaktiviert – kein SUPERVISOR_TOKEN (kein HA-Betrieb)');
+    return;
+  }
+  if (!haPushEnabled) {
+    stopMqttBroker();
+    mqttAvailable = false;
+    console.log('Übertragung an Home Assistant ausgeschaltet (Einstellung „Daten an Home Assistant senden") – keine Sensoren per MQTT/REST, keine Schalter, keine Events');
     return;
   }
   // MQTT Discovery immer versuchen – erstellt das Gerät in HA
@@ -5021,9 +5138,128 @@ function saveSettings() {
       traffic_history_server:      trafficHistoryServer,
       dashboard_calls:             dashboardCalls,
       dashboard_smarthome:         dashboardSmartHome,
+      ha_push:                     haPushEnabled,
+      static_ip_scan:              staticScanMode,
     }));
   } catch (e) { console.error('Settings speichern fehlgeschlagen:', e.message); }
 }
+
+// Einstellungen in die Add-on-Konfiguration übernehmen (Reiter „Konfiguration" in HA)
+async function syncAddonOptions() {
+  if (!HA_TOKEN) return;
+  try {
+    const infoRes = await fetch('http://supervisor/addons/self/info', {
+      headers: { 'Authorization': `Bearer ${HA_TOKEN}` },
+    });
+    if (!infoRes.ok) return;
+    const info = await infoRes.json();
+    const opts = info.data?.options || {};
+    await fetch('http://supervisor/addons/self/options', {
+      method: 'POST',
+      headers: { 'Authorization': `Bearer ${HA_TOKEN}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ options: { ...opts, ha_sensors: haSensorsEnabled, ha_sensors_interval: haFastIntervalSec, ha_sensors_traffic_interval: haTrafficIntervalSec, ha_phone_sensors: haPhoneSensorsEnabled, debug_logging: debugLogging, keep_session_alive: keepSessionAlive, traffic_history_server: trafficHistoryServer, ha_push: haPushEnabled, static_ip_scan: staticScanMode } }),
+    });
+  } catch {}
+}
+
+// ── „Aus Home Assistant entfernen" ──────────────────────────────────────────
+// MQTT-Discovery-Einträge liegen als retained Nachrichten auf dem Broker. Deinstallieren
+// entfernt sie nicht – HA legt das Gerät „FRITZ!Portal" dann bei jedem Start neu an (#46).
+// Daher: Übertragung ausschalten, alle tatsächlich vorhandenen FRITZ!Portal-Einträge vom
+// Broker einsammeln und mit einer leeren retained Nachricht löschen. HA entfernt daraufhin
+// Entitäten und Geräte. REST-Sensoren (Fallback) werden ebenfalls gelöscht.
+const HA_CLEANUP_FILTERS = ['homeassistant/+/+/config', 'fritzportal/#'];
+const isOwnDiscoveryTopic = (t) => /^homeassistant\/[^/]+\/fritzportal_[^/]+\/config$/.test(t);
+
+// Über die WebSocket-API von HA (mqtt/subscribe) – braucht keine Broker-Zugangsdaten
+function collectMqttTopicsViaHa(filters, waitMs = 3000) {
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket('ws://supervisor/core/websocket');
+    const topics = new Set();
+    const subIds = new Set();
+    let id = 0;
+    const hard = setTimeout(() => { try { ws.terminate(); } catch {} reject(new Error('Timeout')); }, 20000);
+    const end = (err) => { clearTimeout(hard); try { ws.close(); } catch {} err ? reject(err) : resolve([...topics]); };
+    ws.on('message', (raw) => {
+      let m; try { m = JSON.parse(String(raw)); } catch { return; }
+      if (m.type === 'auth_required') ws.send(JSON.stringify({ type: 'auth', access_token: HA_TOKEN }));
+      else if (m.type === 'auth_ok') {
+        for (const topic of filters) { const i = ++id; subIds.add(i); ws.send(JSON.stringify({ id: i, type: 'mqtt/subscribe', topic })); }
+        // Retained Nachrichten kommen direkt nach dem Abonnieren
+        setTimeout(() => end(), waitMs);
+      }
+      else if (m.type === 'auth_invalid') end(new Error('auth_invalid'));
+      else if (m.type === 'result' && subIds.has(m.id) && !m.success) end(new Error(m.error?.message || 'mqtt/subscribe fehlgeschlagen'));
+      else if (m.type === 'event' && subIds.has(m.id) && m.event?.topic && m.event.payload !== '') topics.add(m.event.topic);
+    });
+    ws.on('error', (e) => end(e));
+  });
+}
+
+// Ersatzweg: direkt am Broker (Zugangsdaten vom Supervisor)
+async function collectMqttTopicsViaBroker(filters, waitMs = 3000) {
+  const info = await fetchMqttServiceInfo();
+  if (!info?.host) throw new Error('keine Broker-Daten');
+  return new Promise((resolve, reject) => {
+    const client = mqtt.connect(mqttServiceUrl(info), { username: info.username || undefined, password: info.password || undefined, reconnectPeriod: 0, connectTimeout: 10000 });
+    const topics = new Set();
+    const end = (err) => { try { client.end(true); } catch {} err ? reject(err) : resolve([...topics]); };
+    client.on('connect', () => client.subscribe(filters, (err) => (err ? end(err) : setTimeout(() => end(), waitMs))));
+    client.on('message', (topic, payload) => { if (payload?.length) topics.add(topic); });
+    client.on('error', (e) => end(e));
+  });
+}
+
+async function removeFromHomeAssistant() {
+  // 1. Übertragung aus – sonst legt der nächste Push alles wieder an
+  haPushEnabled = false;
+  saveSettings();
+  await syncAddonOptions();
+  startHaTimers();
+  // 2. Vorhandene Einträge einsammeln
+  let topics;
+  try { topics = await collectMqttTopicsViaHa(HA_CLEANUP_FILTERS); }
+  catch (e1) {
+    debugLog(`HA entfernen: mqtt/subscribe über HA nicht möglich (${e1.message}) – versuche Broker direkt`);
+    try { topics = await collectMqttTopicsViaBroker(HA_CLEANUP_FILTERS); }
+    catch (e2) { topics = null; console.log(`HA entfernen: MQTT-Einträge nicht lesbar (${e1.message} / ${e2.message})`); }
+  }
+  // 3. Erst die Discovery-Einträge (entfernt Entitäten/Geräte), dann die Zustände löschen
+  const discovery = (topics || []).filter(isOwnDiscoveryTopic);
+  const states = (topics || []).filter(t => t.startsWith('fritzportal/'));
+  let removed = 0;
+  for (const t of discovery) if (await publishMqttRaw(t, '', true)) removed++;
+  if (discovery.length) await sleep(1000);
+  for (const t of states) await publishMqttRaw(t, '', true);
+  // 4. REST-Sensoren (Fallback) – erkennbar am Attribut unique_id „fritzportal_rest_…"
+  let rest = 0;
+  try {
+    const r = await fetch(`${HA_API}/states`, { headers: { 'Authorization': `Bearer ${HA_TOKEN}` } });
+    if (r.ok) {
+      for (const st of await r.json()) {
+        if (!/^[a-z_]+\.fritzportal_/.test(st.entity_id) || !String(st.attributes?.unique_id || '').startsWith('fritzportal_rest_')) continue;
+        const d = await fetch(`${HA_API}/states/${st.entity_id}`, { method: 'DELETE', headers: { 'Authorization': `Bearer ${HA_TOKEN}` } });
+        if (d.ok) rest++;
+      }
+    }
+  } catch {}
+  // 5. Interne Merker zurücksetzen – beim Wiedereinschalten wird alles neu angelegt
+  mqttAvailable = false;
+  lazyDiscovered.clear();
+  haDevPublished.clear();
+  wlanDiscoveredIdx.clear();
+  wlanDiscoveryPublished = false;
+  attrPartsSent.clear();
+  console.log(`Aus Home Assistant entfernt: ${removed} MQTT-Entitäten, ${states.length} Zustands-Topics, ${rest} REST-Sensoren`);
+  return { ok: topics !== null, entities: removed, topics: states.length, rest };
+}
+
+app.post('/api/fritz/ha-remove', async (req, res) => {
+  if (!sessions.get(req.headers['x-fritz-sid'])) return res.status(401).json({ error: 'Nicht eingeloggt' });
+  if (!HA_TOKEN) return res.status(400).json({ error: 'Nur als Home-Assistant-Add-on verfügbar' });
+  try { return res.json({ success: true, ...(await removeFromHomeAssistant()) }); }
+  catch (e) { return res.status(500).json({ success: false, error: e.message }); }
+});
 
 // Reine Anzeige-Einstellungen des Dashboards – ohne Neustart der HA-Timer
 app.post('/api/fritz/dashboard-settings', (req, res) => {
@@ -5050,14 +5286,25 @@ app.get('/api/fritz/ha-settings', (req, res) => {
     traffic_history_server:      trafficHistoryServer,
     dashboard_calls:             dashboardCalls,
     dashboard_smarthome:         dashboardSmartHome,
+    ha_push:                     haPushEnabled,
+    static_ip_scan:              staticScanMode,
+    box_slow:                    dataLuaSlow,
   });
 });
 
 app.post('/api/fritz/ha-settings', async (req, res) => {
   const sid = req.headers['x-fritz-sid'];
   if (!sessions.get(sid)) return res.status(401).json({ error: 'Nicht eingeloggt' });
-  const { ha_sensors, ha_sensors_interval, ha_sensors_traffic_interval, ha_phone_sensors, debug_logging, keep_session_alive, traffic_history_server } = req.body;
+  const { ha_sensors, ha_sensors_interval, ha_sensors_traffic_interval, ha_phone_sensors, debug_logging, keep_session_alive, traffic_history_server, ha_push, static_ip_scan } = req.body;
   if (ha_sensors !== undefined)                  haSensorsEnabled     = !!ha_sensors;
+  if (ha_push !== undefined && !!ha_push !== haPushEnabled) {
+    haPushEnabled = !!ha_push;
+    console.log(`Übertragung an Home Assistant ${haPushEnabled ? 'eingeschaltet' : 'ausgeschaltet'}`);
+  }
+  if (STATIC_SCAN_MODES.includes(static_ip_scan) && static_ip_scan !== staticScanMode) {
+    staticScanMode = static_ip_scan;
+    console.log(`Feste IP-Adressen abgleichen: ${{ auto: 'automatisch', fast: 'schnell', gentle: 'schonend' }[staticScanMode]}`);
+  }
   if (ha_phone_sensors !== undefined) {
     const wasOn = haPhoneSensorsEnabled;
     haPhoneSensorsEnabled = !!ha_phone_sensors;
@@ -5087,23 +5334,9 @@ app.post('/api/fritz/ha-settings', async (req, res) => {
     if (keepSessionAlive && !wasOn) ensureKeepAliveSession().catch(() => {});
   }
   saveSettings();
-  // Sync to HA Add-on config (requires hassio_api: true)
-  try {
-    const infoRes = await fetch('http://supervisor/addons/self/info', {
-      headers: { 'Authorization': `Bearer ${HA_TOKEN}` },
-    });
-    if (infoRes.ok) {
-      const info = await infoRes.json();
-      const opts = info.data?.options || {};
-      await fetch('http://supervisor/addons/self/options', {
-        method: 'POST',
-        headers: { 'Authorization': `Bearer ${HA_TOKEN}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ options: { ...opts, ha_sensors: haSensorsEnabled, ha_sensors_interval: haFastIntervalSec, ha_sensors_traffic_interval: haTrafficIntervalSec, ha_phone_sensors: haPhoneSensorsEnabled, debug_logging: debugLogging, keep_session_alive: keepSessionAlive, traffic_history_server: trafficHistoryServer } }),
-      });
-    }
-  } catch {}
+  await syncAddonOptions();
   startHaTimers();
-  return res.json({ success: true, ha_sensors: haSensorsEnabled, ha_sensors_interval: haFastIntervalSec, ha_sensors_traffic_interval: haTrafficIntervalSec, ha_phone_sensors: haPhoneSensorsEnabled, keep_session_alive: keepSessionAlive, traffic_history_server: trafficHistoryServer });
+  return res.json({ success: true, ha_sensors: haSensorsEnabled, ha_sensors_interval: haFastIntervalSec, ha_sensors_traffic_interval: haTrafficIntervalSec, ha_phone_sensors: haPhoneSensorsEnabled, keep_session_alive: keepSessionAlive, traffic_history_server: trafficHistoryServer, ha_push: haPushEnabled, static_ip_scan: staticScanMode });
 });
 
 const PORT = 3003;
